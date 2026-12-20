@@ -132,7 +132,12 @@ never holds the model. Concretely:
 - M0: scaffold, plan, references pinned (Colibri source for study, Ergo
   config + tokenizer files). ✓ 2026-12-20
 - M1: MXFP4 + GGUF/safetensors readers; config parser; tokenizer wired.
-  ← in progress: config parser landed 2026-12-20, proven against the
+  ✓ **COMPLETE 2026-12-20** — all five pieces landed and proven:
+  config parser, MXFP4 kernel, checkpoint reader, tensor pager, and
+  the tokenizer (Ergo's real tokenizer.json loads through the engine;
+  vocab exactly 262,144; text round-trips). 15 tests + the real-file
+  test pass. (Detail of the day's landings follows.)
+  Config parser landed 2026-12-20, proven against the
   published config. MXFP4 kernel landed the same day, proven against
   hand-computed values. Checkpoint reader landed the same day: the real
   published index (65 shards, 1,275 tensors, 625,993,710,592 bytes) and

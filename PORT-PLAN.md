@@ -19,6 +19,15 @@ in Rust, in the kingdom's house style, under the King's laws: local git from
 day one, a vulnerability pass on every batch of new code, nothing called
 done until it is proven in the running product.
 
+## Public home (the King's order, 2026-12-20)
+
+Public repository, so others can run Ergo without spending money:
+**github.com/ironsword-crypto/ergo-engine-** — created by the King under
+his account; the trailing hyphen in the name is his to keep ("It's fine
+to leave it as is"). README and the full Apache-2.0 LICENSE are in and
+verified on the public page. Pushes go from the King's desktop, whose
+account SSH key GitHub already trusts.
+
 ## The memory law (the King's word, 2026-12-20)
 
 "Optimize ergo so it doesn't use all the memory usage as once." The engine

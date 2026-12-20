@@ -113,7 +113,8 @@ reference's precision, inside the memory ceiling. The King answered
 
 ## Ergo's posting (the King's ruling, 2026-12-20)
 
-"Well use it to build the game." Ergo's seat is the game build — the one
+"Well use it to build the game" — and, minutes later, "And enhance the
+kingdom." Ergo's seat is the game build and the kingdom's own works — the one
 field where its published scores stand level with (and on DeepSWE, ahead
 of) the frontier. Shape of the work: coding tasks queued to it through
 Hermes, run long and overnight at Colibri-class speed; every line it

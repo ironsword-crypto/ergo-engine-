@@ -1,3 +1,4 @@
+pub mod attention;
 pub mod checkpoint;
 pub mod config;
 pub mod moe;

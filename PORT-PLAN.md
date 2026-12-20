@@ -154,13 +154,15 @@ never holds the model. Concretely:
 stones and progress as you work on it"** — every milestone and every proof
 gate is reported to the King in the main chat as it lands, with what was
 verified, in plain words. No silent stretches.
-- M2: one-layer spike proven (gate). ← **MoE half PROVEN 2026-12-20:**
-  the reference semantics were taken from the actual transformers
-  `modeling_ergo.py` (fetched from source, not memory); a Python
-  reference at small dimensions produced a fixture, and the Rust layer
-  reproduces it — router indices and weights exact, outputs < 1e-9.
-  Remaining in M2: the attention half (GQA + Q/K norms, RoPE/NoPE mix,
-  gated residuals — source in hand) and the dense layer.
+- M2: one-layer spike proven (gate). ✓ **COMPLETE 2026-12-20 — GATE 2
+  PASSED.** The reference semantics were taken from the actual
+  transformers `modeling_ergo.py` / `configuration_ergo.py` (fetched
+  from source, not memory). MoE half: router indices and weights exact,
+  outputs < 1e-9. Attention half (same day): sliding attention with
+  interleaved RoPE and a biting window mask, full attention with NoPE,
+  Q/K RMSNorms, grouped-query repeat, and the residual gate — all
+  reproduced < 1e-9. The dense layer-0 MLP is the shared expert's shape
+  minus its norm (same proven ops). 16 tests + the real-file test pass.
 - M3: dense backbone + full 64-layer forward through the streaming path
   (per the memory law — correctness is proven in the same memory shape
   the desktop will run; there is no resident build).

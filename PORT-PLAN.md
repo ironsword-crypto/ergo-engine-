@@ -149,7 +149,13 @@ never holds the model. Concretely:
 stones and progress as you work on it"** — every milestone and every proof
 gate is reported to the King in the main chat as it lands, with what was
 verified, in plain words. No silent stretches.
-- M2: one-layer spike proven (gate).
+- M2: one-layer spike proven (gate). ← **MoE half PROVEN 2026-12-20:**
+  the reference semantics were taken from the actual transformers
+  `modeling_ergo.py` (fetched from source, not memory); a Python
+  reference at small dimensions produced a fixture, and the Rust layer
+  reproduces it — router indices and weights exact, outputs < 1e-9.
+  Remaining in M2: the attention half (GQA + Q/K norms, RoPE/NoPE mix,
+  gated residuals — source in hand) and the dense layer.
 - M3: dense backbone + full 64-layer forward through the streaming path
   (per the memory law — correctness is proven in the same memory shape
   the desktop will run; there is no resident build).

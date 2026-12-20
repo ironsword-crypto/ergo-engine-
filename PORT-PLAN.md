@@ -111,6 +111,17 @@ fidelity: Ergo delivered unimpaired, the reference's own answers at the
 reference's precision, inside the memory ceiling. The King answered
 "Excellent" and the build proceeds on those terms.
 
+## Ergo's posting (the King's ruling, 2026-12-20)
+
+"Well use it to build the game." Ergo's seat is the game build — the one
+field where its published scores stand level with (and on DeepSWE, ahead
+of) the frontier. Shape of the work: coding tasks queued to it through
+Hermes, run long and overnight at Colibri-class speed; every line it
+writes is reviewed and proven by Lord Shaft in the running product before
+it stands — the bench law is untouched, Ergo drafts, Shaft answers for
+the code. It joins game production when its own proof gates pass (serve
+mode + tool-task proof); the Dec 23 engine start does not wait on it.
+
 ## Standing constraints
 
 - Work lives in this VM workshop until the King calls for the desktop.

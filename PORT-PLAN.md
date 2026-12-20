@@ -28,6 +28,31 @@ to leave it as is"). README and the full Apache-2.0 LICENSE are in and
 verified on the public page. Pushes go from the King's desktop, whose
 account SSH key GitHub already trusts.
 
+## Granted permission: lossless compression (the King's word, 2026-12-20)
+
+"If you need too you can also implement quantum compression as long as
+its lossless." Recorded as granted scope, with the plain facts laid
+before him: no technique by that name beats entropy on classical files —
+lossless size is bounded by the data's own information content, and
+MXFP4 weights are already near-random (expected entropy-coding gain:
+a few percent at most). What the permission therefore covers in
+practice: entropy coding of the weight stream (scales and nibbles),
+adopted only if it is (1) **bit-exact lossless** — proven by round-trip
+hash and dequant equality in tests, and (2) **measured** to be worth
+its decompression cost. Any gain will be reported as measured, never
+as advertised.
+
+## The CPU law (the King's word, 2026-12-20)
+
+"As long as we can run it with out a GPU." The engine is **CPU-only by
+design** — the full road (every milestone, every gate) must run on a
+machine with no GPU at all. This is also Colibri's own premise. Any GPU
+tier (M6, the Vulkan hot-expert cache) is an optional accelerator for
+those who have one, never a dependency: nothing in the engine may
+require it, and the gates are all proven without it. Stated plainly,
+CPU-only is the slow lane — the pace already reported to the King
+(~1 tok/s order) is the CPU pace, not a GPU promise.
+
 ## The memory law (the King's word, 2026-12-20)
 
 "Optimize ergo so it doesn't use all the memory usage as once." The engine
@@ -83,8 +108,9 @@ never holds the model. Concretely:
   checkpoint; BF16 2.22 TB; MXFP8 1.17 TB. A 622 GB MXFP4 GGUF exists
   (ggml-org) and llama.cpp ≥ v1.1.1 runs Ergo natively — our reference
   implementation for verification.
-- DSpark 5-layer draft head: speculative decoding. SKIPPED in v1
-  (speed luxury, not correctness).
+- DSpark 5-layer draft head: speculative decoding. Not in v1 — but
+  named here as the largest single speed lever on the road (see the
+  speed section); it joins as its own milestone once correctness stands.
 
 ## Verification ladder (the only road to "done")
 
@@ -112,7 +138,12 @@ never holds the model. Concretely:
   published index (65 shards, 1,275 tensors, 625,993,710,592 bytes) and
   real shard headers parsed — experts are fused per layer (one expert ≈
   33.5 MB, the streaming unit); headers are padded to 1 MiB. Remaining
-  in M1: the tensor pager (mmap + bounded cache) and the tokenizer.
+  Tensor pager landed the same day: positioned reads behind an
+  LRU cache with a hard byte budget — tests prove the resident bytes
+  never exceed the budget under pressure, the coldest entry (not the
+  warmest) is evicted, and oversized ranges are refused rather than
+  admitted. Remaining in M1: the tokenizer (Ergo's real tokenizer.json
+  is in hand — BPE, 262,144 vocab, 549,662 merges — wiring remains).
 
 **Reporting law (the King's word, 2026-12-20): "Keep me reprised of mile
 stones and progress as you work on it"** — every milestone and every proof
@@ -125,7 +156,8 @@ verified, in plain words. No silent stretches.
 - M4: the learning cache tuned (hot-set pinning, one-layer-ahead prefetch)
   and the RAM ceiling proven under load — the desktop build.
 - M5: serve mode (OpenAI-compatible), Hermes tool-task proof.
-- M6: Vulkan hot-expert tier on the King's Arc (optional, after M4).
+- M6: Vulkan hot-expert tier on the King's Arc (optional accelerator
+  only, after M4 — never required; see the CPU law).
 
 ## The King's bar, and the honest record (2026-12-20)
 
@@ -152,6 +184,25 @@ writes is reviewed and proven by Lord Shaft in the running product before
 it stands — the bench law is untouched, Ergo drafts, Shaft answers for
 the code. It joins game production when its own proof gates pass (serve
 mode + tool-task proof); the Dec 23 engine start does not wait on it.
+
+## Speed — the streamlining road (the King's hope, 2026-12-20)
+
+"Hopefully we can stream line it to operate faster." The levers, in the
+order they pay, all inside the laws (CPU-only, lossless, ceiling):
+1. **The learning cache + one-layer-ahead prefetch** (already the design)
+   — most expert visits must hit RAM, not disk. This is the biggest
+   everyday lever and it is tuned at M4, by measurement.
+2. **Fused dequant-matmul with SIMD and all cores** — experts are never
+   expanded to floats in memory; the 4-bit values are consumed where
+   they land, across every core the machine has.
+3. **DSpark speculative decoding** — Ergo ships a 5-layer draft head;
+   drafting several tokens and verifying them in one pass is the largest
+   single multiplier known for this class of engine. It is a later
+   milestone of its own, after correctness — named here so the hope has
+   an address.
+The honest floor stays: streamlining buys multiples, not miracles. The
+disk's read speed and the ~55B active parameters set the ceiling; the
+goal is to reach what the hardware honestly allows, proven at M4.
 
 ## Standing constraints
 

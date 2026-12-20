@@ -97,6 +97,20 @@ never holds the model. Concretely:
 - M5: serve mode (OpenAI-compatible), Hermes tool-task proof.
 - M6: Vulkan hot-expert tier on the King's Arc (optional, after M4).
 
+## The King's bar, and the honest record (2026-12-20)
+
+The King: "As long as it'll function the same as opus 5.5 I dont care."
+Laid before him plainly, from Amazon's own launch table (12 benchmarks,
+independently analysed): Ergo beats Opus 5.5 on DeepSWE (74.2 vs 71.3 —
+real software-engineering work) and edges it on AutomationBench-AA
+(70.0 vs 69.5); it trails on the other 10, widest on long-horizon agency
+(Ultra Long Horizon 20.5 vs 60.1; FMR AI SWE 65.4 vs 85.3). Ergo is the
+top tier of open weights, not Opus 5.5's equal across the board — a fact
+about Amazon's model, not about this engine. This engine's promise is
+fidelity: Ergo delivered unimpaired, the reference's own answers at the
+reference's precision, inside the memory ceiling. The King answered
+"Excellent" and the build proceeds on those terms.
+
 ## Standing constraints
 
 - Work lives in this VM workshop until the King calls for the desktop.

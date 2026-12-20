@@ -36,9 +36,18 @@ never holds the model. Concretely:
 - **A declared RAM ceiling, set before anything loads** — the engine is
   designed to run inside 16 GB and must refuse, not thrash, past its cap.
 - **Weights are memory-mapped from NVMe, never read in whole.** Only the
-  dense backbone (attention, embeddings, shared experts, the dense layer —
-  roughly 15–25 GB at 4-bit, still being measured) is pinned resident, and
-  only within the ceiling.
+  dense backbone is pinned resident, and only within the ceiling.
+  **Measured 2026-12-20 from the real checkpoint headers:** the backbone
+  (attention, shared experts, embeddings, output head) is stored in
+  **BF16 and totals roughly 42 GB** — it does not fit a 16 GB ceiling
+  whole. The design consequence, now part of the plan: the backbone is
+  itself streamed layer by layer (a token passes through the layers in
+  order, so only the working layer's backbone need be resident), and the
+  expert cache gets the memory the backbone flow leaves free. On a
+  big-RAM machine the same code may pin more; the ceiling governs, not
+  the hardware's generosity. The GGUF route (backbone pre-quantized)
+  remains the alternative if flow-through proves too slow — measured at
+  the forward-pass milestone, not guessed now.
 - **Experts are visitors, not residents:** streamed per token through a
   cache with a hard size bound; eviction is LRU tempered by measured
   routing heat; a cold expert costs a disk read, never a memory blowout.
@@ -98,8 +107,12 @@ never holds the model. Concretely:
   config + tokenizer files). ✓ 2026-12-20
 - M1: MXFP4 + GGUF/safetensors readers; config parser; tokenizer wired.
   ← in progress: config parser landed 2026-12-20, proven against the
-  published config (all values asserted in tests; the binary reads the
-  real file and reports the model's true shape).
+  published config. MXFP4 kernel landed the same day, proven against
+  hand-computed values. Checkpoint reader landed the same day: the real
+  published index (65 shards, 1,275 tensors, 625,993,710,592 bytes) and
+  real shard headers parsed — experts are fused per layer (one expert ≈
+  33.5 MB, the streaming unit); headers are padded to 1 MiB. Remaining
+  in M1: the tensor pager (mmap + bounded cache) and the tokenizer.
 
 **Reporting law (the King's word, 2026-12-20): "Keep me reprised of mile
 stones and progress as you work on it"** — every milestone and every proof

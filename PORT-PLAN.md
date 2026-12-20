@@ -86,8 +86,16 @@ never holds the model. Concretely:
 ## Milestones
 
 - M0: scaffold, plan, references pinned (Colibri source for study, Ergo
-  config + tokenizer files). ← we are here
+  config + tokenizer files). ✓ 2026-12-20
 - M1: MXFP4 + GGUF/safetensors readers; config parser; tokenizer wired.
+  ← in progress: config parser landed 2026-12-20, proven against the
+  published config (all values asserted in tests; the binary reads the
+  real file and reports the model's true shape).
+
+**Reporting law (the King's word, 2026-12-20): "Keep me reprised of mile
+stones and progress as you work on it"** — every milestone and every proof
+gate is reported to the King in the main chat as it lands, with what was
+verified, in plain words. No silent stretches.
 - M2: one-layer spike proven (gate).
 - M3: dense backbone + full 64-layer forward through the streaming path
   (per the memory law — correctness is proven in the same memory shape

@@ -18,16 +18,29 @@ No cloud bill. No rented tokens. Your hardware, your model.
 
 ## Status
 
-**Early development — honest labels.** The engine does not generate text
-yet. What stands today:
+**Building in the open — honest labels.** Milestones M1 and M2 are
+complete and proven; the full forward (M3) is assembled and running on
+the real checkpoint.
 
 - [x] Project scaffold and full port plan ([PORT-PLAN.md](PORT-PLAN.md))
 - [x] Configuration reader, proven against Ergo's published `config.json`
       (every value asserted in tests)
-- [ ] MXFP4 weight reader and streaming expert cache
-- [ ] One-layer proof against the reference implementation
-- [ ] Full 64-layer forward pass through the streaming path
-- [ ] OpenAI-compatible serve mode
+- [x] MXFP4 dequantization kernel, proven against hand-computed values,
+      and a streaming tensor pager under a hard byte budget
+- [x] Ergo's real tokenizer loaded through the engine and round-tripped
+      (vocab exactly 262,144)
+- [x] One-layer proofs — **Gate 2 passed**: a full MoE layer and a full
+      attention layer (sliding and full, plus the residual gate)
+      reproduced against the reference semantics to < 1e-9
+- [x] The weights themselves: all 65 shards (626 GB) downloaded and
+      verified byte-for-byte against the published index total
+- [ ] Full 64-layer forward pass through the streaming path —
+      **assembled, and running its first pass on the real checkpoint
+      now**; the Gate 3 verdict (logits against an independent
+      reference, plus coherent greedy continuation) lands with that run
+- [ ] Tuned learning cache, NVMe hot tier, and the memory ceiling
+      proven under load (M4)
+- [ ] OpenAI-compatible serve mode (M5)
 
 Progress is reported milestone by milestone as each proof gate passes.
 Nothing here is called done until it is verified against the reference
@@ -38,10 +51,10 @@ implementation's own numbers.
 Ergo activates ~55B of its 1.1T parameters per token: 8 of 256 experts per
 MoE layer, chosen per token. That sparsity is the opportunity — at any
 moment, almost all of the model is *not needed*, so almost all of it can
-live on disk. `ergo-engine` memory-maps the weights, pins the dense
-backbone (attention, embeddings, shared experts), and pages routed experts
-through a bounded LRU cache warmed by measured routing heat and
-one-layer-ahead prefetch. The KV cache is bounded by the architecture
+live on disk. `ergo-engine` streams the weights by positioned reads —
+nothing larger than a row-block is ever held — flows the backbone
+through layer by layer, and pages routed experts through a bounded
+cache warmed by measured routing heat and one-layer-ahead prefetch. The KV cache is bounded by the architecture
 itself: 48 of 64 layers attend over a 512-token window only.
 
 The architecture of this approach follows the design of
@@ -55,7 +68,7 @@ layer by layer, logits matched — speed is negotiable, correctness is not.
 Ergo's weights are Amazon's, published on
 [Hugging Face](https://huggingface.co/Amazon-FMR/Ergo) for free commercial
 use under Amazon's terms. This repository contains no weights — only the
-engine. You will need roughly 630 GB of NVMe space for the MXFP4
+engine. You will need roughly 630 GB of storage for the MXFP4
 checkpoint when the engine is ready to run it.
 
 ## Build

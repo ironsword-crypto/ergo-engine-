@@ -1,7 +1,9 @@
 pub mod attention;
 pub mod checkpoint;
 pub mod config;
+pub mod model;
 pub mod moe;
 pub mod mxfp4;
 pub mod pager;
+pub mod store;
 pub mod tokenizer;

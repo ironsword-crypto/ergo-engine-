@@ -168,7 +168,27 @@ verified, in plain words. No silent stretches.
   the desktop will run; there is no resident build).
 - M4: the learning cache tuned (hot-set pinning, one-layer-ahead prefetch)
   and the RAM ceiling proven under load — the desktop build.
+  **The NVMe tier (King's ruling, late 2026-12-20: "implement the nvme
+  to act as the cache buffer")** — a planned staging shelf of ~128 GB
+  on the desktop's project-drive NVMe (Crucial P3 Plus 2 TB, ~269 GB
+  free; live-checked 2026-12-20) between the RAM cache and the
+  spinning-disk vault: the full backbone (~42 GB) plus the measured
+  hottest experts are copied there once (hash-verified), and the pager
+  promotes/demotes across three tiers — RAM → NVMe → HDD. This is
+  planned placement by the pager, not an OS swap file (the engine is
+  built to never swap; mmap file pages never touch swap). The lever it
+  pulls is tokens/s: every byte not RAM-resident arrives ~30× faster
+  off NVMe than off the 5400rpm disk (output head alone is ~4.3 GB
+  read per token: ~29 s of waiting off rust, <1 s off NVMe). M4
+  measures tokens/s with and without the tier and reports both.
 - M5: serve mode (OpenAI-compatible), Hermes tool-task proof.
+  **Concurrency from the start (King's note, 2026-12-20: "We can most
+  likely assign multiple tasks at once")** — the serve mode takes a
+  queue of tasks and works several at once, bounded by the machine:
+  each concurrent stream carries its own expert-cache budget under
+  the memory law, streams share the one CPU/disk, and tasks are
+  partitioned by module so two workers never edit the same ground.
+  A small crew run well, not an army run thin.
 - M6: Vulkan hot-expert tier on the King's Arc (optional accelerator
   only, after M4 — never required; see the CPU law).
 
@@ -197,6 +217,62 @@ writes is reviewed and proven by Lord Shaft in the running product before
 it stands — the bench law is untouched, Ergo drafts, Shaft answers for
 the code. It joins game production when its own proof gates pass (serve
 mode + tool-task proof); the Dec 23 engine start does not wait on it.
+
+**The testament (King, 2026-12-20):** once this engine is complete, its
+proving work is a **complete, full-scale rebuild of the kingdom FRONT
+END in Unreal**. The front end, in the King's words, is simply what
+allows him to interact with the kingdom directly — his presence in the
+realm, his staff before him, the kingdom's state at his eye, his
+orders given in the place itself; that directness is the rebuild's
+first duty. **Its later phase, the King's stated ideal (2026-12-20):**
+webcam integration — the King present on camera in the front end,
+holding direct spoken conversations with the staff and the Queen,
+face to face in the place itself. The voice-and-screen capability for
+that phase exists in the wild as the open-source Skydive clones
+(Freefall, Opensky, localdive — the interface reverse-engineered
+within hours of OpenAI's Dec 14 launch; the local breed runs wholly
+on-machine, which answers the kingdom data law). **The King's rule
+for any of it: rewrite any code in Rust** — the clones are studied as
+designs; no foreign code runs in the kingdom; the implementation is
+ours, written in Rust by Lord Shaft's hand, as the Colibri design was
+ported for the Ergo engine. **And it integrates with Ergo (the King's
+word, same day):** Ergo is the capability's planner. The Rust layer
+renders the screen as accessibility-tree text — a numbered list of
+controls, the one form of "sight" a text model can read — and speaks
+the King's instructions in; Ergo plans the steps; the Rust layer
+carries them out, asking before anything that sends, deletes, or
+pays. Speech in and out runs on local models, so the whole loop —
+voice, screen, plan, action — stays inside the kingdom's walls, with
+Ergo's serve mode as the seam. The front end is a different work
+from the game and
+stays separate from it (the game keeps its own Unreal road) — standing
+capability carried one-to-one, with Ergo doing the building through
+Hermes and Lord Shaft reviewing and proving every piece in the running
+product. The Unity front end stands as the working kingdom until the
+Unreal build proves itself in the King's eyes. Sequenced AFTER this
+engine; it does not displace the freeze, the genesis, or the Dec 23
+game-engine start.
+
+## Second family: Muse Glimmer 1.5 (the King's order, 2026-12-20)
+
+"Well look at downloading it after and porting it into our rust
+project as well." Sequence ruled: **the Glimmer download starts only
+after the Ergo download completes** (no competition for the wire or
+the disk), and Glimmer is then **ported into this engine as a second
+model family** — the Colibri pattern, one family module beside Ergo's.
+Glimmer 1.5 (Meta, Dec 18 2026, Apache 2.0): 30B dense multimodal —
+the eyes Ergo lacks (perception encoder, image + video in), DeepSWE
+74.1 at xhigh by Meta's table, ~17 GB at INT4 against Ergo's 626 GB.
+Variant choice (INT4 GGUF ~17 GB vs BF16 safetensors ~59 GB as the
+port's reference source) is settled at download time. Ergo remains
+the paramount build; Glimmer queues behind it.
+**Compute direction (the King, same day):** the same treatment as
+Ergo — same readers, pager discipline, and proof-gate method — but
+**run on the GPU**. The one hard number: INT4 weights are ~17.4 GB
+against the desktop Arc A770's 16 GB VRAM, so the fit is a split, not
+a swallow: GPU layers + RAM spill through the pager, or a smaller
+quant wholly on-card. Rust GPU road is wgpu/Vulkan (the Arc speaks
+Vulkan well); Meta's INT4 explicitly targets Intel GPUs among others.
 
 ## Speed — the streamlining road (the King's hope, 2026-12-20)
 

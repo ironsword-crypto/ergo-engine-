@@ -32,3 +32,16 @@ Reference expectation from the wave-2 research: zstd decode
 
 Round-trip: rANS byte and nibble both verified byte-exact on the
 full corpus (assert in tools/compbench.rs) — lossless as required.
+
+## Decode rates — MEASURED on the desktop (2026-12-22 evening, idle gap, nice -n 10)
+
+Corpus rebuilt from the sealed tier (e/L{layer}E{expert}.bin files, 8 experts, 35,651,584 B each — the VM corpus copy had been deleted in the great sort).
+
+| coder | decode rate | bar (~2x fetch/core) | verdict |
+|---|---|---|---|
+| rANS byte | 0.25 GB/s | 3.4-4.0 GB/s | ~14x short |
+| rANS nibble | 0.13 GB/s | 3.4-4.0 GB/s | ~27x short |
+| zstd -3 | 1.60 GB/s | 3.4-4.0 GB/s | ~2.2x short |
+| zstd -19 | 1.51 GB/s | 3.4-4.0 GB/s | ~2.3x short |
+
+**Step 6 VERDICT: ratios clear the bar (rANS 1.157x, zstd 1.177x/1.188x) but NO coder clears the decode-rate half of the adoption rule. Compression is NOT adopted. The road closes on measurement, like pinning and prefetch before it.**

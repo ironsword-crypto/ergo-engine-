@@ -24,11 +24,27 @@ complete and proven; **Gate 3 passed on 2026-12-21** — the full
 serve mode (M5) is live. The speed road has been walked and measured
 since: direct I/O by default, the dense set striped across two NVMe
 drives, the output head pinned in RAM, and a routing-heat cache bring
-the CPU engine to roughly **45 seconds per token** on the development
-desktop. An optional **Vulkan GPU lane** (bit-exact against the CPU
-path — an inexact kernel does not ship) measured a further **~21%**
-under identical conditions. This remains a correctness-first build:
+the CPU engine to **50.3 seconds per token** on the development
+desktop, measured on a quiet machine. An optional **Vulkan GPU lane**
+(bit-exact against the CPU path — an inexact kernel does not ship)
+brings that to **48.0 seconds per token** on the same quiet machine
+(an earlier ~21% in-situ figure was a contention artifact and is
+corrected here). This remains a correctness-first build:
 every gain above was measured on the real checkpoint, not promised.
+
+The best-known alternative design — antirez's DwarfStar, which runs
+Ergo at ~0.95 tokens/second on a 128 GB machine using a lossy 2-bit
+quantisation and a 64 GiB RAM expert cache — has been chased down
+and evaluated against this engine's own routing traces
+([research-dwarfstar-2026-12-22.md](research-dwarfstar-2026-12-22.md)).
+Its cache design does not transfer at this engine's memory ceiling:
+replayed three ways (LRU, an online frequency policy, and a
+clairvoyant frequency cache), a RAM cache buys at most ~15% here —
+because in this design **the NVMe tier is the cache**: all 16,128
+experts live on the drive, and the war is fetch bandwidth and the
+serial layer dependency, not residency. The 2-bit quantisation
+itself is lossy (perplexity 4.563 → 4.753 by its author's own
+numbers) and is rejected by this project's lossless-only law.
 
 - [x] Project scaffold and full port plan ([PORT-PLAN.md](PORT-PLAN.md))
 - [x] Configuration reader, proven against Ergo's published `config.json`
@@ -52,8 +68,11 @@ every gain above was measured on the real checkpoint, not promised.
 - [x] Tuned learning cache, NVMe hot tier, and the memory ceiling
       proven under load (M4) — direct I/O, two-drive striping of the
       dense set, pinned output head, routing-heat traces; speculative
-      decoding and hot-expert RAM pinning were built to their gates
-      and rejected on measurement (see PORT-PLAN.md)
+      decoding, hot-expert RAM pinning, next-layer prefetch, and
+      lossless compression (ratios up to 1.19×, but decode rates of
+      0.25–1.6 GB/s against a ~3.4–4.0 GB/s adoption bar) were each
+      built to their gates and rejected on measurement
+      (see PORT-PLAN.md)
 - [x] Optional Vulkan GPU lane — head, shared experts, and
       heat-chosen routed experts resident in VRAM, bit-exact against
       the CPU path end to end; the CPU path stays complete without it
@@ -61,8 +80,7 @@ every gain above was measured on the real checkpoint, not promised.
       with SSE streaming; a dedicated Hermes profile drives it
       through a documented bridge seam (Hermes' native agent loop
       ingests ~10,500 prompt tokens per turn — impractical at the
-      current ~45 s/token, so tasks go in as one lean message).
-      First task through the wire: a Pong game.
+      current ~50 s/token, so tasks go in as one lean message).
 
 Progress is reported milestone by milestone as each proof gate passes.
 Nothing here is called done until it is verified against the reference
@@ -76,7 +94,7 @@ moment, almost all of the model is *not needed*, so almost all of it can
 live on disk. `ergo-engine` streams the weights by positioned reads —
 nothing larger than a row-block is ever held — flows the backbone
 through layer by layer, and pages routed experts through a bounded
-cache warmed by measured routing heat and one-layer-ahead prefetch. The KV cache is bounded by the architecture
+cache warmed by measured routing heat. The KV cache is bounded by the architecture
 itself: 48 of 64 layers attend over a 512-token window only.
 
 The architecture of this approach follows the design of

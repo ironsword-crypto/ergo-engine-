@@ -408,8 +408,52 @@ verified, in plain words. No silent stretches.
   against its brief: optional, flag-engaged, silently
   absent when no device answers, exact everywhere it
   carries traffic, and the CPU path whole beneath it.
-
-  *Measured results (desktop, real weights, in-situ load — the
+  **Quiet-machine A/B (2026-12-22, the measurement owed
+  since M2):** France run, 8 generations, three arms
+  back-to-back on the idle desktop (load ≤0.3 at each
+  launch, no Plex Transcoder, no other engine process;
+  binary rebuilt from HEAD a14dce5 + the landed session
+  wiring). Arm A, CPU only: 700.87 s, **53.91 s/step,
+  gen steps 50.32 s/token** (cache 571 hits / 5,981
+  misses — the fetch programme's counters exactly).
+  Arm C(a), the M4 split as-run (prose-ranked heat,
+  ERGO_GPU_EXPERT_GB=3.2, ERGO_GPU_SHARED_LAYERS=19):
+  89 experts + 19 shared layers, VRAM 12.58 GB — 642.67 s,
+  **49.44 s/step, gen 49.17 s/token**; sections vs A:
+  head 8.29 → 2.42 s, moe_shared 120.51 → 91.84,
+  moe_routed 430.54 → 409.42, attention unchanged within
+  drift. Arm C(b), the combined prose+code rankings
+  (traces/heat.txt — see the format note below) with the
+  split left to the chooser's defaults: 112 experts
+  (4.0 GB) + 17 shared layers, VRAM 12.86 GB — 654.60 s,
+  **50.35 s/step, gen 48.01 s/token** (the fastest
+  generation steps of the three; its prompt phase ran
+  slower than C(a)'s, which is where the total went).
+  **Exactness: logits.bin BIT-IDENTICAL across all three
+  arms (md5 cfad95449efb68d397e810a2e8c01662), generated
+  ids identical — Gate 3 exact in every arm.** RAM
+  accounting unchanged in all arms (head pin 4.29 +
+  cache 4.29 = 8.59 of 17 GB). The honest pricing: on
+  the quiet machine the lane's net is **−8.3% (C(a)) /
+  −6.6% (C(b)) of total step time, −2.3% / −4.6% on
+  generation steps** — real but far below M4's in-situ
+  −21%, which was a contention artifact: M4's CPU arm
+  was inflated by the parallel worker (59.35 s/step)
+  while the quiet CPU arm runs 53.91. The fuller
+  combined ranking does NOT beat the prose-ranked set
+  on the prose workload — its extra 23 residents are
+  code-heat experts prose barely touches, bought with
+  2 shared layers; residency choice is workload-shaped,
+  as the trace said. *Format note:* the order named
+  ERGO_GPU_HEAT=traces/heat.json for arm C(b);
+  ensure_gpu's parser reads "layer expert count" text
+  lines and heat.json (the analyzer's JSON rendering)
+  yields exactly 0 parseable lines under it (verified
+  by emulation) — the run therefore used traces/
+  heat.txt, the text rendering of the identical combined
+  rankings (same source traces, same order, first lines
+  match entry-for-entry). Feeding the JSON literally
+  would have placed zero experts and measured nothing.
   kingdom's nodes, miners and front end share the machine; load
   average ~8 on 8 CPUs during the runs, so these are honest
   working numbers, not idle-bench numbers):*

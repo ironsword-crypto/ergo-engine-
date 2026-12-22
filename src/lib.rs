@@ -6,4 +6,5 @@ pub mod moe;
 pub mod mxfp4;
 pub mod pager;
 pub mod store;
+pub mod tier;
 pub mod tokenizer;

@@ -166,10 +166,37 @@ verified, in plain words. No silent stretches.
 - M3: dense backbone + full 64-layer forward through the streaming path
   (per the memory law — correctness is proven in the same memory shape
   the desktop will run; there is no resident build).
+  **✓ GATE 3 PASSED 2026-12-21.** The road there, honestly recorded:
+  the first full run went against the checkpoint on the 5400rpm HDD
+  and was disk-bound (~72 MB/s of forward reads); the King stopped it
+  and the weights moved whole onto the emptied NVMe (byte-verified).
+  The NVMe run completed — and produced only newline tokens. The bug
+  hunt followed: a static audit of the engine came back clean, and a
+  full independent numpy forward (tools/ref_france.py) cleared the
+  output head — the final state itself arrived corrupted. **Root
+  cause, found 2026-12-21: the shared expert's two matrices
+  (shared_up_proj / shared_down_proj) are stored TRANSPOSED in the
+  checkpoint**, like the routed experts and the gate kernel before
+  them; being square (8192×8192), the transposition was invisible to
+  shape checks, and it corrupted all 63 MoE layers while the dense
+  layer stayed clean. The probe with the shared expert read flipped
+  crowned token 9997 "▁Paris" top-1 (logit 41.428) with a coherent
+  top-5 and calm layer norms end to end. The fix (commit 4ebda65)
+  adds `matvec_bf16_t` and reads the shared path in its stored
+  [in, out] layout; nothing else in the shared path changed, and the
+  suite stands 20/20. Proof in the fixed engine on the desktop:
+  forward on "The capital of France is" → top-1 token 9997 "▁Paris",
+  logit 41.4277, generated text " Paris." — Ergo speaks.
+  **Measured speed, stated plainly:** ~110 s/token on the King's
+  desktop under load (a clean timing run measured 235 s for 2 steps).
+  M3 is a correctness build; the speed road is M4 below (learning
+  cache tuned by measured heat, tier sealing) and the DSpark
+  speculative-decoding milestone named in the speed section.
 - M4: the learning cache tuned (hot-set pinning, one-layer-ahead prefetch)
   and the RAM ceiling proven under load — the desktop build.
   **The NVMe tier (King's ruling, late 2026-12-20: "implement the nvme
-  to act as the cache buffer")** — a planned staging shelf of ~128 GB
+  to act as the cache buffer"; ceiling set by the King 2026-12-21:
+  200 GB)** — a planned staging shelf of up to 200 GB
   on the desktop's project-drive NVMe (Crucial P3 Plus 2 TB, ~269 GB
   free; live-checked 2026-12-20) between the RAM cache and the
   spinning-disk vault: the full backbone (~42 GB) plus the measured
@@ -181,6 +208,30 @@ verified, in plain words. No silent stretches.
   off NVMe than off the 5400rpm disk (output head alone is ~4.3 GB
   read per token: ~29 s of waiting off rust, <1 s off NVMe). M4
   measures tokens/s with and without the tier and reports both.
+  Pipe work started 2026-12-21 on the King's order: the staging tool
+  (`stage-tier`) lays the backbone plus a strided first tranche of
+  experts under the ceiling, checksum-verified, and the store serves
+  staged tensors/experts from the NVMe transparently; the learning
+  cache re-stages by measured heat as M4 proceeds.
+  **The two-shelf design (the King, 2026-12-21):** the same morning
+  the King emptied a second NVMe and moved the models themselves
+  onto it — "The 2 nvme drives should carry the thinking load much
+  faster" — so the vault itself now lives on fast storage, and the
+  tier's role becomes the second reader: shelf one holds the models
+  whole (the emptied Crucial), shelf two holds staged copies of the
+  hottest pieces (the project drive), one index over both. Three
+  changes carry it: (1) the tier manifest keys everything by tensor
+  name with tier-relative paths only, so a tier staged against one
+  vault home serves the same checkpoint at any home (the vault moved
+  homes the same day; unit-tested invariant); (2) the MoE fetch is
+  two-shelf: when a layer's experts are chosen, two fetcher threads
+  walk the shelves in parallel — staged experts streaming off the
+  tier drive, vault-resident experts off the vault drive — warming
+  both devices ahead of the compute, advisory only (results cannot
+  depend on the fetchers); (3) the 5400rpm disk leaves the thinking
+  path entirely — it measured ~72 MB/s on forward reads and ~45 MB/s
+  on a plain copy, and the King named it the wall: "I think the
+  5400 rpm drive was holding ergo back."
 - M5: serve mode (OpenAI-compatible), Hermes tool-task proof.
   **Concurrency from the start (King's note, 2026-12-20: "We can most
   likely assign multiple tasks at once")** — the serve mode takes a
@@ -189,6 +240,30 @@ verified, in plain words. No silent stretches.
   the memory law, streams share the one CPU/disk, and tasks are
   partitioned by module so two workers never edit the same ground.
   A small crew run well, not an army run thin.
+  **Serve mode landed 2026-12-21 (commit 431fd9a):** `ergo-engine
+  serve` — an OpenAI-compatible endpoint on 127.0.0.1:19350 (POST
+  /v1/chat/completions with SSE streaming, GET /v1/models, greedy
+  decoding, exact-prefix KV reuse), running on the King's desktop
+  against the NVMe vault copy. **Hermes integration stands through a
+  documented bridge seam:** a dedicated Hermes profile `ergo` points
+  at the endpoint, but Hermes' native agent loop was measured before
+  use — one turn carries ~10,500 prompt tokens before any task
+  (system text plus 19 tool definitions), which at the measured
+  ~110 s/token is ~13 days of ingestion per turn. Protocol-valid,
+  practically unusable at this speed. The bridge
+  (~/.hermes/profiles/ergo/workspace/ergo-task.py) therefore sends
+  Ergo ONE lean message — the task alone — streams the reply to a
+  raw file as it generates, and writes the deliverable on completion.
+  The seam and its limits are documented in that workspace's README.
+  **First Hermes task (the King's ordered smoke job): a Pong game** —
+  one self-contained HTML file, launched through the bridge
+  2026-12-21 19:44 EST and still generating as this is written
+  (75-token prompt ingestion ≈ 2.3 h at the measured pace, then the
+  generation itself; ETA sometime 2026-12-22). Verification is
+  scripted and waiting (tools/verify_pong.py: script syntax check +
+  headless render). The native agent loop becomes practical when the
+  speed milestones land — batched prefill and DSpark speculative
+  decoding are the named levers.
 - M6: Vulkan hot-expert tier on the King's Arc (optional accelerator
   only, after M4 — never required; see the CPU law).
 
@@ -263,9 +338,16 @@ model family** — the Colibri pattern, one family module beside Ergo's.
 Glimmer 1.5 (Meta, Dec 18 2026, Apache 2.0): 30B dense multimodal —
 the eyes Ergo lacks (perception encoder, image + video in), DeepSWE
 74.1 at xhigh by Meta's table, ~17 GB at INT4 against Ergo's 626 GB.
-Variant choice (INT4 GGUF ~17 GB vs BF16 safetensors ~59 GB as the
-port's reference source) is settled at download time. Ergo remains
-the paramount build; Glimmer queues behind it.
+Variant choice settled at download time (2026-12-21): the King
+ordered Glimmer down to park beside Ergo in /mnt/var/Unsorted/Glimmer,
+and the **BF16 safetensors original (59.6 GB, 12 shards)** is what
+came down — the port's faithful reference source; a small quant can
+be fetched later if a deployment wants one. His stated purpose:
+**"That way we can test running both at once under the new changes"**
+— once Glimmer's family module stands, a dual-run test (Ergo and
+Glimmer serving concurrently on the tier machinery) is part of the
+proof set. Ergo remains the paramount build; Glimmer queues behind
+it.
 **Compute direction (the King, same day):** the same treatment as
 Ergo — same readers, pager discipline, and proof-gate method — but
 **run on the GPU**. The one hard number: INT4 weights are ~17.4 GB

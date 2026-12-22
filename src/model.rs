@@ -32,7 +32,7 @@ const DENSE_INTER: usize = 32768;
 const EXPERTS: usize = 256;
 const TOPK: usize = 8;
 
-type Loc = (Arc<File>, u64, TensorInfo);
+pub type Loc = (Arc<File>, u64, TensorInfo);
 
 fn rms_norm(x: &[f32], w: &[f32], eps: f32) -> Vec<f32> {
     let ms = x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32;
@@ -100,16 +100,93 @@ fn matvec_bf16(loc: &Loc, rows: usize, cols: usize, x: &[f32], out: &mut [f32], 
     });
 }
 
+/// BF16 streaming matvec for a matrix stored TRANSPOSED: out = Wᵀ x,
+/// W stored [in_dim, out_dim] BF16 row-major (stored row i holds
+/// W[i, :] and pairs with x[i]). Input rows are split across scoped
+/// threads; each thread streams its rows in blocks, decodes on the
+/// fly and accumulates a private partial; partials are joined in
+/// thread order at the end, so the result is deterministic.
+fn matvec_bf16_t(
+    loc: &Loc,
+    in_dim: usize,
+    out_dim: usize,
+    x: &[f32],
+    out: &mut [f32],
+    threads: usize,
+) {
+    let (file, base, _) = loc;
+    let row_bytes = out_dim * 2;
+    let chunk_rows = in_dim.div_ceil(threads.max(1));
+    let partials: Vec<Vec<f32>> = std::thread::scope(|s| {
+        let mut handles = Vec::new();
+        let mut start = 0usize;
+        while start < in_dim {
+            let n = chunk_rows.min(in_dim - start);
+            let file = file.clone();
+            let x = &x[start..start + n];
+            handles.push(s.spawn(move || {
+                let mut acc = vec![0f32; out_dim];
+                let mut buf = vec![0u8; 64 * row_bytes];
+                let mut r = 0usize;
+                while r < n {
+                    let m = 64usize.min(n - r);
+                    let bytes = &mut buf[..m * row_bytes];
+                    file.read_exact_at(bytes, base + ((start + r) * row_bytes) as u64)
+                        .expect("matvec_t read");
+                    for (i, rowb) in bytes.chunks_exact(row_bytes).enumerate() {
+                        let xi = x[r + i];
+                        for (o, pair) in rowb.chunks_exact(2).enumerate() {
+                            let w = crate::store::bf16_to_f32(u16::from_le_bytes([
+                                pair[0], pair[1],
+                            ]));
+                            acc[o] += w * xi;
+                        }
+                    }
+                    r += m;
+                }
+                acc
+            }));
+            start += n;
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("matvec_t join"))
+            .collect()
+    });
+    out.fill(0.0);
+    for p in &partials {
+        for (o, v) in out.iter_mut().zip(p.iter()) {
+            *o += v;
+        }
+    }
+}
+
+/// Advisory readahead: walk a slice's bytes so the kernel pulls them
+/// off the device into page cache ahead of the compute reads. Errors
+/// are ignored by design — the compute path reads for itself, so no
+/// result can depend on this.
+fn touch_range(loc: &Loc, len: u64, scratch: &mut [u8]) {
+    let (file, base, _) = loc;
+    let mut done = 0u64;
+    while done < len {
+        let n = ((len - done) as usize).min(scratch.len());
+        if file.read_exact_at(&mut scratch[..n], base + done).is_err() {
+            return;
+        }
+        done += n as u64;
+    }
+}
+
 /// One routed expert: y = down(relu2(up(x))), MXFP4 streamed per row.
-/// Checkpoint layout: up [E, I, H] elements packed along H;
-/// down [E, H, I] elements packed along I (see checkpoint.rs).
-#[allow(clippy::too_many_arguments)]
+/// The four locations are THIS expert's slices (base = first byte of
+/// the expert's own data, in the vault shard or the NVMe tier file).
+/// Checkpoint layout: up [I, H] elements packed along H;
+/// down [H, I] elements packed along I (see checkpoint.rs).
 fn expert_forward(
     up: &Loc,
     up_scale: &Loc,
     down: &Loc,
     down_scale: &Loc,
-    e: usize,
     x: &[f32],
     threads: usize,
 ) -> Vec<f32> {
@@ -118,8 +195,8 @@ fn expert_forward(
     {
         let (file, base, _) = up;
         let (sfile, sbase, _) = up_scale;
-        let eoff = (e * INTER * 4096) as u64;
-        let esoff = (e * INTER * 256) as u64;
+        let eoff = 0u64;
+        let esoff = 0u64;
         let chunk = INTER.div_ceil(threads.max(1));
         std::thread::scope(|s| {
             let mut rest = &mut *mid;
@@ -158,8 +235,8 @@ fn expert_forward(
     {
         let (file, base, _) = down;
         let (sfile, sbase, _) = down_scale;
-        let eoff = (e * H * 2048) as u64;
-        let esoff = (e * H * 128) as u64;
+        let eoff = 0u64;
+        let esoff = 0u64;
         let chunk = H.div_ceil(threads.max(1));
         std::thread::scope(|s| {
             let mut rest = &mut *y;
@@ -272,6 +349,17 @@ impl Forward {
         }
     }
 
+    /// Drop all KV state and rewind to position 0 (serve mode reuses
+    /// one Forward across requests; a request whose prompt does not
+    /// extend the stepped sequence starts from a clean state).
+    pub fn reset(&mut self) {
+        for c in &mut self.caches {
+            c.k.clear();
+            c.v.clear();
+        }
+        self.position = 0;
+    }
+
     fn small(&mut self, layer: usize) -> &LayerSmall {
         if self.small[layer].is_none() {
             let p = |s: &str| format!("layers.{layer}.{s}");
@@ -328,6 +416,31 @@ impl Forward {
             self.small[layer] = Some(small);
         }
         self.small[layer].as_ref().unwrap()
+    }
+
+    /// One resolution path for a routed expert's four slices: the
+    /// tier's staged copy when it stands, else the vault slices. The
+    /// bool is residence — true: tier shelf, false: vault — which the
+    /// two-shelf fetch partitions on.
+    fn expert_locs(&mut self, layer: usize, e: usize) -> (Loc, Loc, Loc, Loc, bool) {
+        if let Some(s) = self.store.expert_slice_locs(layer, e) {
+            return (s.0, s.1, s.2, s.3, true);
+        }
+        let locs = self.locs(layer);
+        let mk = |loc: &Loc, per: u64| (loc.0.clone(), loc.1 + e as u64 * per, loc.2.clone());
+        (
+            mk(locs.exp_up.as_ref().unwrap(), crate::tier::UP_BYTES),
+            mk(
+                locs.exp_up_scale.as_ref().unwrap(),
+                crate::tier::UP_SCALE_BYTES,
+            ),
+            mk(locs.exp_down.as_ref().unwrap(), crate::tier::DOWN_BYTES),
+            mk(
+                locs.exp_down_scale.as_ref().unwrap(),
+                crate::tier::DOWN_SCALE_BYTES,
+            ),
+            false,
+        )
     }
 
     fn locs(&mut self, layer: usize) -> LayerLocs {
@@ -408,6 +521,10 @@ impl Forward {
         let pos = self.position;
         let eps = self.cfg.rms_norm_eps as f32;
         let mut x = self.embed_row(token);
+        if pos == 0 && std::env::var_os("ERGO_DEBUG_LAYERS").is_some() {
+            let n = x.iter().map(|v| v * v).sum::<f32>().sqrt();
+            eprintln!("DBG embed norm {n:.4} head {:?}", &x[..4]);
+        }
         for layer in 0..self.cfg.num_hidden_layers {
             let sliding = (layer + 1) % self.cfg.global_attention_every_n_layers != 0;
             // --- attention block ---
@@ -526,6 +643,10 @@ impl Forward {
             let small = self.small(layer);
             let h2 = rms_norm(&ff, &small.post_ffn_norm, eps);
             x = residual_gate(&h2, &residual, &small.ffn_gate);
+            if pos == 0 && std::env::var_os("ERGO_DEBUG_LAYERS").is_some() {
+                let n = x.iter().map(|v| v * v).sum::<f32>().sqrt();
+                eprintln!("DBG L{layer} norm {n:.4} head {:?}", &x[..4]);
+            }
         }
         if self.final_norm.is_none() {
             self.final_norm = Some(self.store.f32_vec("norm.weight").expect("final norm"));
@@ -576,35 +697,65 @@ impl Forward {
                 .collect::<Vec<_>>();
             (indices, weights)
         };
+        // Two-shelf fetch (the King's design, 2026-12-21): resolve
+        // every selected expert's slices up front, then set two
+        // fetcher threads walking the shelves in parallel — staged
+        // experts stream off the tier drive while vault-resident
+        // experts stream off the vault drive — warming both devices
+        // ahead of the compute below. Advisory only: the arithmetic
+        // reads what it needs regardless, so results cannot depend
+        // on the fetchers.
+        let resolved: Vec<(Loc, Loc, Loc, Loc, bool)> = indices
+            .iter()
+            .map(|&e| self.expert_locs(layer, e))
+            .collect();
         let mut out = vec![0f32; H];
-        for (j, &e) in indices.iter().enumerate() {
-            let y = {
-                let locs = self.locs(layer);
-                expert_forward(
-                    locs.exp_up.as_ref().unwrap(),
-                    locs.exp_up_scale.as_ref().unwrap(),
-                    locs.exp_down.as_ref().unwrap(),
-                    locs.exp_down_scale.as_ref().unwrap(),
-                    e,
-                    h,
-                    self.threads,
-                )
-            };
-            let small = self.small(layer);
-            let enorm = small.expert_norm.as_ref().unwrap();
-            let yn = rms_norm(&y, &enorm[e * H..(e + 1) * H], eps);
-            for r in 0..H {
-                out[r] += weights[j] * yn[r];
+        std::thread::scope(|s| {
+            for want_tier in [true, false] {
+                let batch: Vec<&(Loc, Loc, Loc, Loc, bool)> =
+                    resolved.iter().filter(|r| r.4 == want_tier).collect();
+                if batch.is_empty() {
+                    continue;
+                }
+                s.spawn(move || {
+                    let mut scratch = vec![0u8; 8 * 1024 * 1024];
+                    for (up, ups, down, downs, _) in batch {
+                        for (loc, len) in [
+                            (up, crate::tier::UP_BYTES),
+                            (ups, crate::tier::UP_SCALE_BYTES),
+                            (down, crate::tier::DOWN_BYTES),
+                            (downs, crate::tier::DOWN_SCALE_BYTES),
+                        ] {
+                            touch_range(loc, len, &mut scratch);
+                        }
+                    }
+                });
             }
-        }
-        // Shared expert.
+            for (j, &e) in indices.iter().enumerate() {
+                let (up, ups, down, downs, _) = &resolved[j];
+                let y = expert_forward(up, ups, down, downs, h, self.threads);
+                let small = self.small(layer);
+                let enorm = small.expert_norm.as_ref().unwrap();
+                let yn = rms_norm(&y, &enorm[e * H..(e + 1) * H], eps);
+                for r in 0..H {
+                    out[r] += weights[j] * yn[r];
+                }
+            }
+        });
+        // Shared expert. The checkpoint stores both shared matrices
+        // TRANSPOSED — [in, out], like the routed experts and the
+        // gate kernel (Gate 3, 2026-12-21: the FLIP_SHARED France
+        // probe crowned "▁Paris" top-1, logit 41.428, only with this
+        // reading; the [out, in] reading produced newline tokens).
+        // So the math is mid = relu2(h @ W_up_stored), then
+        // out = mid @ W_down_stored, normed after, as the probe does.
         let (mut smid, mut sy) = (vec![0f32; SHARED_INTER], vec![0f32; H]);
         {
             let locs = self.locs(layer);
-            matvec_bf16(
+            matvec_bf16_t(
                 locs.shared_up.as_ref().unwrap(),
-                SHARED_INTER,
                 H,
+                SHARED_INTER,
                 h,
                 &mut smid,
                 self.threads,
@@ -612,10 +763,10 @@ impl Forward {
             for v in smid.iter_mut() {
                 *v = relu2(*v);
             }
-            matvec_bf16(
+            matvec_bf16_t(
                 locs.shared_down.as_ref().unwrap(),
-                H,
                 SHARED_INTER,
+                H,
                 &smid,
                 &mut sy,
                 self.threads,

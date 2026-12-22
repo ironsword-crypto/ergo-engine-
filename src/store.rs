@@ -12,6 +12,7 @@
 //! open file handles resident.
 
 use crate::checkpoint::{Index, ShardHeader, TensorInfo};
+use crate::tier::{TierManifest, DOWN_BYTES, DOWN_SCALE_BYTES, UP_BYTES, UP_SCALE_BYTES};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
@@ -24,6 +25,9 @@ pub struct Store {
     index: Index,
     headers: HashMap<String, ShardHeader>,
     files: HashMap<String, Arc<File>>,
+    tier_dir: Option<PathBuf>,
+    tier: Option<TierManifest>,
+    tier_files: HashMap<String, Arc<File>>,
 }
 
 impl Store {
@@ -37,11 +41,42 @@ impl Store {
             index,
             headers: HashMap::new(),
             files: HashMap::new(),
+            tier_dir: None,
+            tier: None,
+            tier_files: HashMap::new(),
         })
     }
 
     pub fn tensor_count(&self) -> usize {
         self.index.tensor_count()
+    }
+
+    pub fn tensor_names(&self) -> Vec<String> {
+        self.index.weight_map.keys().cloned().collect()
+    }
+
+    /// Attach a staged NVMe tier (see tier.rs). Staged tensors and
+    /// experts are then served from the tier transparently.
+    pub fn attach_tier(&mut self, tier_dir: &Path) -> Result<(), String> {
+        let manifest = crate::tier::load_manifest(tier_dir)
+            .ok_or_else(|| format!("no tier manifest at {}", tier_dir.display()))?;
+        self.tier_dir = Some(tier_dir.to_path_buf());
+        self.tier = Some(manifest);
+        Ok(())
+    }
+
+    pub fn tier_attached(&self) -> bool {
+        self.tier.is_some()
+    }
+
+    fn tier_file(&mut self, rel: &str) -> io::Result<Arc<File>> {
+        if let Some(f) = self.tier_files.get(rel) {
+            return Ok(f.clone());
+        }
+        let dir = self.tier_dir.as_ref().expect("tier attached");
+        let f = Arc::new(File::open(dir.join(rel))?);
+        self.tier_files.insert(rel.to_string(), f.clone());
+        Ok(f)
     }
 
     fn file(&mut self, shard: &str) -> io::Result<Arc<File>> {
@@ -82,15 +117,65 @@ impl Store {
             .shard_of(name)
             .ok_or_else(|| format!("tensor {name} not in index"))?
             .to_string();
-        let header = self.header(&shard)?;
-        let info = header
-            .tensors
-            .get(name)
-            .ok_or_else(|| format!("tensor {name} not in {shard} header"))?
-            .clone();
-        let (begin, _) = info.file_range(header.header_len);
+        let (info, header_len) = {
+            let header = self.header(&shard)?;
+            let info = header
+                .tensors
+                .get(name)
+                .ok_or_else(|| format!("tensor {name} not in {shard} header"))?
+                .clone();
+            (info, header.header_len)
+        };
+        // Tier overlay: a staged copy of this tensor wins.
+        if let Some(tier) = &self.tier {
+            if let Some(t) = tier.tensors.iter().find(|t| t.name == name) {
+                let rel = t.file.clone();
+                let bytes = t.bytes;
+                let file = self
+                    .tier_file(&rel)
+                    .map_err(|e| format!("tier open {rel}: {e}"))?;
+                let mut tinfo = info.clone();
+                tinfo.begin = 0;
+                tinfo.end = bytes;
+                return Ok((file, 0, tinfo));
+            }
+        }
+        let (begin, _) = info.file_range(header_len);
         let file = self.file(&shard).map_err(|e| format!("open {shard}: {e}"))?;
         Ok((file, begin, info))
+    }
+
+    /// If the tier holds this expert, its four slice locations inside
+    /// the staged expert file: (up, up_scale, down, down_scale), each
+    /// base pointing at the section's first byte.
+    pub fn expert_slice_locs(
+        &mut self,
+        layer: usize,
+        expert: usize,
+    ) -> Option<(crate::model::Loc, crate::model::Loc, crate::model::Loc, crate::model::Loc)> {
+        let tier = self.tier.as_ref()?;
+        let entry = tier
+            .experts
+            .iter()
+            .find(|x| x.layer == layer && x.expert == expert)?;
+        let rel = entry.file.clone();
+        let file = self.tier_file(&rel).ok()?;
+        let dummy = |len: u64| TensorInfo {
+            dtype: "U8".to_string(),
+            shape: vec![],
+            begin: 0,
+            end: len,
+        };
+        Some((
+            (file.clone(), 0, dummy(UP_BYTES)),
+            (file.clone(), UP_BYTES, dummy(UP_SCALE_BYTES)),
+            (file.clone(), UP_BYTES + UP_SCALE_BYTES, dummy(DOWN_BYTES)),
+            (
+                file,
+                UP_BYTES + UP_SCALE_BYTES + DOWN_BYTES,
+                dummy(DOWN_SCALE_BYTES),
+            ),
+        ))
     }
 
     /// Read a whole tensor's bytes (small tensors only — the caller

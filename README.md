@@ -19,8 +19,13 @@ No cloud bill. No rented tokens. Your hardware, your model.
 ## Status
 
 **Building in the open — honest labels.** Milestones M1 and M2 are
-complete and proven; the full forward (M3) is assembled and running on
-the real checkpoint.
+complete and proven; **Gate 3 passed on 2026-12-21** — the full
+64-layer forward runs on the real checkpoint and Ergo speaks — and
+serve mode (M5) is live. One honest number: the engine currently runs
+at roughly **110 seconds per token** on the development desktop. This
+is a correctness build; the speed road (tuned learning cache, NVMe
+tier, speculative decoding) is M4 and beyond, and it is measured, not
+promised.
 
 - [x] Project scaffold and full port plan ([PORT-PLAN.md](PORT-PLAN.md))
 - [x] Configuration reader, proven against Ergo's published `config.json`
@@ -34,13 +39,21 @@ the real checkpoint.
       reproduced against the reference semantics to < 1e-9
 - [x] The weights themselves: all 65 shards (626 GB) downloaded and
       verified byte-for-byte against the published index total
-- [ ] Full 64-layer forward pass through the streaming path —
-      **assembled, and running its first pass on the real checkpoint
-      now**; the Gate 3 verdict (logits against an independent
-      reference, plus coherent greedy continuation) lands with that run
+- [x] Full 64-layer forward pass through the streaming path —
+      **Gate 3 passed 2026-12-21**: after the move from spinning disk
+      to NVMe exposed a real bug (the checkpoint stores the shared
+      expert's matrices transposed; the fix reads them in their
+      stored layout), the forward on "The capital of France is"
+      puts token 9997 "▁Paris" top-1 (logit 41.4277, matching the
+      independent reference probe) and generates " Paris."
 - [ ] Tuned learning cache, NVMe hot tier, and the memory ceiling
       proven under load (M4)
-- [ ] OpenAI-compatible serve mode (M5)
+- [x] OpenAI-compatible serve mode (M5) — live on 127.0.0.1:19350
+      with SSE streaming; a dedicated Hermes profile drives it
+      through a documented bridge seam (Hermes' native agent loop
+      ingests ~10,500 prompt tokens per turn — impractical at the
+      current ~110 s/token, so tasks go in as one lean message).
+      First task through the wire: a Pong game, generating now
 
 Progress is reported milestone by milestone as each proof gate passes.
 Nothing here is called done until it is verified against the reference

@@ -17,6 +17,9 @@ fn main() {
     if args.len() > 1 && args[1] == "stage-tier" {
         std::process::exit(stage_tier(&args[2..]));
     }
+    if args.len() > 1 && args[1] == "stage-stripes" {
+        std::process::exit(stage_stripes(&args[2..]));
+    }
     let path = args
         .get(1)
         .map(String::as_str)
@@ -89,10 +92,7 @@ fn chat(args: &[String]) -> i32 {
         };
         first = false;
         let ids = tk.encode(&turn).expect("encode");
-        let mut logits = Vec::new();
-        for &id in &ids {
-            logits = model.step(id);
-        }
+        let mut logits = model.prefill(&ids);
         let mut reply_ids: Vec<u32> = Vec::new();
         let mut next = argmax(&logits);
         for _ in 0..max_reply {
@@ -129,7 +129,7 @@ fn chat(args: &[String]) -> i32 {
 fn serve(args: &[String]) -> i32 {
     use std::io::{Read, Write};
     if args.is_empty() {
-        eprintln!("usage: serve <ckpt_dir> [threads] [port] [tier_dir]");
+        eprintln!("usage: serve <ckpt_dir> [threads] [port] [tier_dir] [stripe_dir_a stripe_dir_b]");
         return 2;
     }
     let dir = std::path::Path::new(&args[0]);
@@ -143,6 +143,18 @@ fn serve(args: &[String]) -> i32 {
     if let Some(tier) = args.get(3).filter(|t| t.as_str() != "-") {
         store.attach_tier(std::path::Path::new(tier)).expect("tier attaches");
         eprintln!("serve: tier attached from {tier}");
+    }
+    if let (Some(sa), Some(sb)) = (args.get(4), args.get(5)) {
+        store
+            .attach_stripe(std::path::Path::new(sa), std::path::Path::new(sb))
+            .expect("stripe attaches");
+        eprintln!("serve: stripe attached from {sa} + {sb}");
+    }
+    if let Ok(t2) = std::env::var("ERGO_TIER2") {
+        store
+            .attach_tier2(std::path::Path::new(&t2))
+            .expect("tier2 attaches");
+        eprintln!("serve: tier2 attached from {t2}");
     }
     let mut model = Forward::new(cfg, store, threads);
     let mut stepped: Vec<u32> = Vec::new();
@@ -313,12 +325,17 @@ fn serve(args: &[String]) -> i32 {
             ids.len() - skip
         );
         let mut logits: Vec<f32> = Vec::new();
-        for (i, &id) in ids.iter().enumerate().skip(skip) {
-            logits = model.step(id);
-            stepped.push(id);
-            if (i + 1) % 16 == 0 {
-                eprintln!("serve: ingested {}/{} prompt tokens, {}s elapsed", i + 1, ids.len(), started.elapsed().as_secs());
-            }
+        if skip < ids.len() {
+            // Batched prefill: the suffix is ingested chunk-wise —
+            // backbone read once per chunk, experts once per chunk —
+            // instead of one full pass per token.
+            logits = model.prefill(&ids[skip..]);
+            stepped.extend_from_slice(&ids[skip..]);
+            eprintln!(
+                "serve: ingested {} prompt tokens (batched), {}s elapsed",
+                ids.len() - skip,
+                started.elapsed().as_secs()
+            );
         }
 
         // Response framing.
@@ -330,44 +347,64 @@ fn serve(args: &[String]) -> i32 {
         }
         let mut gen_ids: Vec<u32> = Vec::new();
         let mut emitted = String::new();
-        let mut next = argmax(&logits);
         let mut write_failed = false;
-        for _ in 0..max_tokens {
-            if next == 1 {
-                break; // EOS
+        // Speculative generation (Phase 3): rounds feed the pending
+        // token plus verified drafts in one batched pass; the fed
+        // tokens are exactly the greedy stream the old step loop
+        // produced, so every per-token check below (EOS, stop
+        // strings, streaming deltas, token budget) behaves as it
+        // did — a stop mid-round simply ends the request, and the
+        // stepped bookkeeping below takes the state's fed history,
+        // so prefix reuse stays exact.
+        let mut spec = model.spec_begin(stepped.clone(), logits);
+        let mut stop = false;
+        while gen_ids.len() < max_tokens && !stop {
+            if argmax(model.spec_logits(&spec)) == 1 {
+                break; // EOS is the pending token: not emitted, not fed
             }
-            gen_ids.push(next);
-            let text = tk.decode(&gen_ids).unwrap_or_default();
-            if text.contains("\nUser:") || text.contains("\nSystem:") {
-                break; // began speaking for the next turn
-            }
-            if stream_wanted {
-                if let Some(delta) = text.strip_prefix(&emitted) {
-                    if !delta.is_empty() {
-                        let chunk = serde_json::json!({
-                            "id": "chatcmpl-ergo", "object": "chat.completion.chunk",
-                            "created": 0, "model": "ergo",
-                            "choices": [{"index": 0, "delta": {"content": delta}, "finish_reason": null}]
-                        });
-                        emitted = text.clone();
-                        if stream
-                            .write_all(format!("data: {chunk}\n\n").as_bytes())
-                            .and_then(|_| stream.flush())
-                            .is_err()
-                        {
-                            write_failed = true;
-                            break;
+            let fed = model.spec_round(&mut spec);
+            for tok in fed {
+                if tok == 1 || gen_ids.len() >= max_tokens {
+                    stop = true;
+                    break;
+                }
+                gen_ids.push(tok);
+                let text = tk.decode(&gen_ids).unwrap_or_default();
+                if text.contains("\nUser:") || text.contains("\nSystem:") {
+                    stop = true; // began speaking for the next turn
+                    break;
+                }
+                if stream_wanted {
+                    if let Some(delta) = text.strip_prefix(&emitted) {
+                        if !delta.is_empty() {
+                            let chunk = serde_json::json!({
+                                "id": "chatcmpl-ergo", "object": "chat.completion.chunk",
+                                "created": 0, "model": "ergo",
+                                "choices": [{"index": 0, "delta": {"content": delta}, "finish_reason": null}]
+                            });
+                            emitted = text.clone();
+                            if stream
+                                .write_all(format!("data: {chunk}\n\n").as_bytes())
+                                .and_then(|_| stream.flush())
+                                .is_err()
+                            {
+                                write_failed = true;
+                                stop = true;
+                                break;
+                            }
                         }
                     }
                 }
+                if gen_ids.len() % 16 == 0 {
+                    eprintln!("serve: generated {} tokens, {}s elapsed", gen_ids.len(), started.elapsed().as_secs());
+                }
             }
-            if gen_ids.len() % 16 == 0 {
-                eprintln!("serve: generated {} tokens, {}s elapsed", gen_ids.len(), started.elapsed().as_secs());
-            }
-            logits = model.step(next);
-            stepped.push(next);
-            next = argmax(&logits);
         }
+        stepped = model.spec_history(&spec);
+        eprintln!(
+            "serve: spec rounds {}, drafted {}, draft-accepted {}",
+            spec.rounds, spec.drafted, spec.accepted
+        );
         let full_text = tk.decode(&gen_ids).unwrap_or_default();
         let full_text = full_text
             .split("\nUser:")
@@ -440,7 +477,7 @@ fn argmax(logits: &[f32]) -> u32 {
 /// in the current directory for the Gate 3 reference comparison.
 fn forward(args: &[String]) -> i32 {
     if args.len() < 3 {
-        eprintln!("usage: forward <ckpt_dir> <prompt> <n_gen> [threads] [tier_dir]");
+        eprintln!("usage: forward <ckpt_dir> <prompt> <n_gen> [threads] [tier_dir] [stripe_dir_a stripe_dir_b]");
         return 2;
     }
     let dir = std::path::Path::new(&args[0]);
@@ -461,14 +498,45 @@ fn forward(args: &[String]) -> i32 {
             .expect("tier attaches");
         println!("tier: attached from {tier}");
     }
+    if let (Some(sa), Some(sb)) = (args.get(5), args.get(6)) {
+        store
+            .attach_stripe(std::path::Path::new(sa), std::path::Path::new(sb))
+            .expect("stripe attaches");
+        println!("stripe: attached from {sa} + {sb}");
+    }
+    if let Ok(t2) = std::env::var("ERGO_TIER2") {
+        store
+            .attach_tier2(std::path::Path::new(&t2))
+            .expect("tier2 attaches");
+        println!("tier2: attached from {t2}");
+    }
     println!("checkpoint: {} tensors", store.tensor_count());
     let mut model = Forward::new(cfg, store, threads);
 
     let ids = tk.encode(prompt).expect("encode");
     println!("prompt tokens: {ids:?}");
+    let prof_on = std::env::var_os("ERGO_PROFILE").is_some();
     let mut logits = Vec::new();
-    for &id in &ids {
-        logits = model.step(id);
+    if std::env::var_os("ERGO_PREFILL").is_some() {
+        // Batched ingestion measurement: one prefill call for the
+        // whole prompt (the sequential loop below stays the
+        // per-step profiling instrument).
+        let t = std::time::Instant::now();
+        logits = model.prefill(&ids);
+        eprintln!(
+            "PROFILE prefill: {} tokens in {:.1} ms ({:.1} ms/token)",
+            ids.len(),
+            t.elapsed().as_secs_f64() * 1e3,
+            t.elapsed().as_secs_f64() * 1e3 / ids.len() as f64
+        );
+    } else {
+        for (i, &id) in ids.iter().enumerate() {
+            let t = std::time::Instant::now();
+            logits = model.step(id);
+            if prof_on {
+                eprintln!("PROFILE step {i} (prompt): {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+            }
+        }
     }
     // Save the distribution over the first generated token.
     let mut bin = Vec::with_capacity(logits.len() * 4);
@@ -485,37 +553,119 @@ fn forward(args: &[String]) -> i32 {
     }
 
     let mut generated: Vec<u32> = Vec::new();
-    let mut next = top[0].0 as u32;
-    for _ in 0..n_gen {
-        generated.push(next);
-        if next == 1 {
-            break; // EOS
-        }
-        logits = model.step(next);
-        let mut best = 0usize;
-        let mut bestv = f32::NEG_INFINITY;
-        for (i, &v) in logits.iter().enumerate() {
-            if v > bestv {
-                bestv = v;
-                best = i;
+    if std::env::var_os("ERGO_SPEC").is_some() {
+        // Speculative generation (Phase 3): same greedy stream,
+        // produced in verified batches. The pending token is fed
+        // by each round, so the emitted stream is exactly the fed
+        // stream — identical accounting to the step loop below.
+        let mut st = model.spec_begin(ids.clone(), logits.clone());
+        let t_all = std::time::Instant::now();
+        while generated.len() < n_gen {
+            let pending = {
+                let l = model.spec_logits(&st);
+                let mut best = 0usize;
+                let mut bestv = f32::NEG_INFINITY;
+                for (i, &v) in l.iter().enumerate() {
+                    if v > bestv {
+                        bestv = v;
+                        best = i;
+                    }
+                }
+                best as u32
+            };
+            if pending == 1 {
+                break; // EOS is the pending token: not emitted, not fed
             }
+            let fed = model.spec_round(&mut st);
+            generated.extend_from_slice(&fed);
         }
-        next = best as u32;
+        generated.truncate(n_gen);
+        eprintln!(
+            "PROFILE spec: {} tokens in {:.1}s ({:.2} s/token), {} rounds, {} drafted, {} draft-accepted",
+            generated.len(),
+            t_all.elapsed().as_secs_f64(),
+            t_all.elapsed().as_secs_f64() / generated.len().max(1) as f64,
+            st.rounds,
+            st.drafted,
+            st.accepted
+        );
+    } else {
+        let mut next = top[0].0 as u32;
+        for gi in 0..n_gen {
+            generated.push(next);
+            if next == 1 {
+                break; // EOS
+            }
+            let t = std::time::Instant::now();
+            logits = model.step(next);
+            if prof_on {
+                eprintln!("PROFILE step gen {gi}: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+            }
+            let mut best = 0usize;
+            let mut bestv = f32::NEG_INFINITY;
+            for (i, &v) in logits.iter().enumerate() {
+                if v > bestv {
+                    bestv = v;
+                    best = i;
+                }
+            }
+            next = best as u32;
+        }
     }
     println!("generated ids: {generated:?}");
     match tk.decode(&generated) {
         Ok(text) => println!("generated text: {text:?}"),
         Err(e) => println!("decode failed: {e}"),
     }
+    if std::env::var_os("ERGO_ROUTE_TRACE").is_some() {
+        eprintln!(
+            "route trace: {} records written",
+            model.route_trace_records()
+        );
+    }
+    if prof_on {
+        let cs = model.expert_cache_stats();
+        eprintln!(
+            "PROFILE expert cache: {} hits, {} misses, {} evictions, resident {:.1} MB of {:.0} MB budget",
+            cs.hits,
+            cs.misses,
+            cs.evictions,
+            cs.resident_bytes as f64 / 1e6,
+            cs.budget_bytes as f64 / 1e6,
+        );
+    }
+    if let Some(p) = &model.profile {
+        let secs = |ns: u128| ns as f64 / 1e9;
+        eprintln!(
+            "PROFILE total {:.2}s over {} steps ({:.2} s/step): embed {:.2} | attn_proj {:.2} | attn_scores {:.2} | attn_wo {:.2} | dense {:.2} | moe_router {:.2} | moe_routed {:.2} | moe_shared {:.2} | head {:.2} | other {:.2}",
+            secs(p.total_ns),
+            p.steps,
+            secs(p.total_ns) / p.steps.max(1) as f64,
+            secs(p.embed_ns),
+            secs(p.attn_proj_ns),
+            secs(p.attn_scores_ns),
+            secs(p.attn_wo_ns),
+            secs(p.dense_ns),
+            secs(p.moe_router_ns),
+            secs(p.moe_routed_ns),
+            secs(p.moe_shared_ns),
+            secs(p.head_ns),
+            secs(p.other_ns()),
+        );
+    }
     0
 }
 
-/// ergo-engine stage-tier <ckpt_dir> <tier_dir> <ceiling_gb>
-/// Stage the NVMe tier: backbone + a strided expert tranche, under the
+/// ergo-engine stage-tier <ckpt_dir> <tier_dir> <ceiling_gb> [heat_file] [experts-only]
+/// Stage the NVMe tier: backbone + an expert tranche, under the
 /// ceiling, checksum-verified, manifest written last (see tier.rs).
+/// With a heat file (the route analyzer's "layer expert count"
+/// lines) the tranche is chosen by measured routing heat instead
+/// of stride (wave-2 step 3); with the literal fifth argument
+/// "experts-only" no backbone is staged — a second-shelf layout.
 fn stage_tier(args: &[String]) -> i32 {
     if args.len() < 3 {
-        eprintln!("usage: stage-tier <ckpt_dir> <tier_dir> <ceiling_gb>");
+        eprintln!("usage: stage-tier <ckpt_dir> <tier_dir> <ceiling_gb> [heat_file] [experts-only]");
         return 2;
     }
     let dir = std::path::Path::new(&args[0]);
@@ -526,7 +676,16 @@ fn stage_tier(args: &[String]) -> i32 {
     let cfg_text = std::fs::read_to_string(dir.join("config.json")).expect("config.json");
     let cfg = ErgoConfig::from_json(&cfg_text).expect("config parses");
     let mut store = Store::open(dir).expect("store opens");
-    match ergo_engine::tier::stage(&mut store, &cfg, tier_dir, ceiling) {
+    let staged = match args.get(3) {
+        Some(heat_path) => {
+            let text = std::fs::read_to_string(heat_path).expect("heat file reads");
+            let counts = ergo_engine::tier::parse_heat(&text).expect("heat file parses");
+            let backbone = args.get(4).map(|s| s != "experts-only").unwrap_or(true);
+            ergo_engine::tier::stage_heat(&mut store, &cfg, tier_dir, ceiling, &counts, backbone)
+        }
+        None => ergo_engine::tier::stage(&mut store, &cfg, tier_dir, ceiling),
+    };
+    match staged {
         Ok(m) => {
             println!(
                 "tier staged: {} bytes of {} ceiling; {} tensors, {} experts",
@@ -539,6 +698,39 @@ fn stage_tier(args: &[String]) -> i32 {
         }
         Err(e) => {
             eprintln!("stage-tier failed: {e}");
+            1
+        }
+    }
+}
+
+/// ergo-engine stage-stripes <ckpt_dir> <stripe_dir_a> <stripe_dir_b>
+/// Stage the dense-set stripe: the dense tensors interleaved at
+/// 4 MiB across two leg files on two drives, checksum-verified
+/// through the interleave, manifest written last (see stripe.rs).
+fn stage_stripes(args: &[String]) -> i32 {
+    if args.len() < 3 {
+        eprintln!("usage: stage-stripes <ckpt_dir> <stripe_dir_a> <stripe_dir_b>");
+        return 2;
+    }
+    let dir = std::path::Path::new(&args[0]);
+    let dir_a = std::path::Path::new(&args[1]);
+    let dir_b = std::path::Path::new(&args[2]);
+
+    let cfg_text = std::fs::read_to_string(dir.join("config.json")).expect("config.json");
+    let cfg = ErgoConfig::from_json(&cfg_text).expect("config parses");
+    let mut store = Store::open(dir).expect("store opens");
+    match ergo_engine::stripe::stage(&mut store, &cfg, dir_a, dir_b) {
+        Ok(m) => {
+            println!(
+                "stripes staged: {} bytes across two legs; {} tensors, block {} bytes",
+                m.total_bytes,
+                m.tensors.len(),
+                m.block_bytes
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("stage-stripes failed: {e}");
             1
         }
     }

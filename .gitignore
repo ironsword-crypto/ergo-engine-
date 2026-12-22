@@ -1,2 +1,4 @@
-target/
+bench-corpus/
+bench-scratch/
 references/
+target/

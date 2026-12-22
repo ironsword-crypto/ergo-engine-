@@ -21,11 +21,14 @@ No cloud bill. No rented tokens. Your hardware, your model.
 **Building in the open — honest labels.** Milestones M1 and M2 are
 complete and proven; **Gate 3 passed on 2026-12-21** — the full
 64-layer forward runs on the real checkpoint and Ergo speaks — and
-serve mode (M5) is live. One honest number: the engine currently runs
-at roughly **110 seconds per token** on the development desktop. This
-is a correctness build; the speed road (tuned learning cache, NVMe
-tier, speculative decoding) is M4 and beyond, and it is measured, not
-promised.
+serve mode (M5) is live. The speed road has been walked and measured
+since: direct I/O by default, the dense set striped across two NVMe
+drives, the output head pinned in RAM, and a routing-heat cache bring
+the CPU engine to roughly **45 seconds per token** on the development
+desktop. An optional **Vulkan GPU lane** (bit-exact against the CPU
+path — an inexact kernel does not ship) measured a further **~21%**
+under identical conditions. This remains a correctness-first build:
+every gain above was measured on the real checkpoint, not promised.
 
 - [x] Project scaffold and full port plan ([PORT-PLAN.md](PORT-PLAN.md))
 - [x] Configuration reader, proven against Ergo's published `config.json`
@@ -46,14 +49,20 @@ promised.
       stored layout), the forward on "The capital of France is"
       puts token 9997 "▁Paris" top-1 (logit 41.4277, matching the
       independent reference probe) and generates " Paris."
-- [ ] Tuned learning cache, NVMe hot tier, and the memory ceiling
-      proven under load (M4)
+- [x] Tuned learning cache, NVMe hot tier, and the memory ceiling
+      proven under load (M4) — direct I/O, two-drive striping of the
+      dense set, pinned output head, routing-heat traces; speculative
+      decoding and hot-expert RAM pinning were built to their gates
+      and rejected on measurement (see PORT-PLAN.md)
+- [x] Optional Vulkan GPU lane — head, shared experts, and
+      heat-chosen routed experts resident in VRAM, bit-exact against
+      the CPU path end to end; the CPU path stays complete without it
 - [x] OpenAI-compatible serve mode (M5) — live on 127.0.0.1:19350
       with SSE streaming; a dedicated Hermes profile drives it
       through a documented bridge seam (Hermes' native agent loop
       ingests ~10,500 prompt tokens per turn — impractical at the
-      current ~110 s/token, so tasks go in as one lean message).
-      First task through the wire: a Pong game, generating now
+      current ~45 s/token, so tasks go in as one lean message).
+      First task through the wire: a Pong game.
 
 Progress is reported milestone by milestone as each proof gate passes.
 Nothing here is called done until it is verified against the reference
@@ -75,6 +84,22 @@ The architecture of this approach follows the design of
 in Rust. Verification is against
 [llama.cpp](https://github.com/ggml-org/llama.cpp)'s native Ergo support,
 layer by layer, logits matched — speed is negotiable, correctness is not.
+
+## Hardware
+
+The engine is built for the machine you already own — any modern CPU
+and 16 GB of RAM runs it. **Storage is where speed lives.** Ergo's
+experts stream from disk on every token, so the drive holding the
+checkpoint is the engine's binding constraint, and we recommend
+placing the checkpoint on a **PCIe Gen5 NVMe SSD (x4)** — the fastest
+consumer storage class available — to give the fetch path the most
+bandwidth it can get. Gen4 NVMe works (the development machine runs
+Gen4: its drives sustain roughly 2–3 GB/s under this workload, and
+every figure quoted above was measured on them); Gen5's roughly
+doubled bandwidth attacks the fetch wall directly. An optional Vulkan
+GPU with ~12 GB of VRAM (the lane was built on an Intel Arc A770)
+accelerates further, bit-exactly — but it is an accelerator, never a
+requirement.
 
 ## The weights
 

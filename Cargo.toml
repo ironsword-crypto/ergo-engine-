@@ -4,6 +4,39 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokenizers = "0.21"
+# The GPU lane (M6): optional, off by default. The default build
+# is the pure CPU engine; `--features gpu` compiles the lane in,
+# and even then it engages only under ERGO_GPU=1 at runtime.
+wgpu = { version = "0.20", features = ["spirv"], optional = true }
+ash = { version = "0.38", optional = true }
+bytemuck = { version = "1", optional = true }
+
+[features]
+gpu = ["dep:wgpu", "dep:ash", "dep:bytemuck"]
+
+[[bin]]
+name = "fetchbench"
+path = "tools/fetchbench.rs"
+
+[[bin]]
+name = "compbench"
+path = "tools/compbench.rs"
+
+[[bin]]
+name = "gpu_head_bench"
+path = "tools/gpu_head_bench.rs"
+required-features = ["gpu"]
+
+[[bin]]
+name = "gpu_shared_bench"
+path = "tools/gpu_shared_bench.rs"
+required-features = ["gpu"]
+
+[[bin]]
+name = "gpu_expert_bench"
+path = "tools/gpu_expert_bench.rs"
+required-features = ["gpu"]

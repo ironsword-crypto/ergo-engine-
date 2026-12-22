@@ -108,20 +108,68 @@ fn verify_file(path: &Path, expect: u64) -> std::io::Result<bool> {
     Ok(hash == expect)
 }
 
-/// Stage the tier. Returns the manifest (also written to
-/// `<tier_dir>/manifest.json` last, after every file verifies).
-pub fn stage(
+/// Copy and verify one expert into the tier's `e/` directory;
+/// returns its manifest entry. Shared by the stride staging and
+/// the heat staging so the file layout and the rolling checksum
+/// exist in exactly one place.
+fn stage_expert(
     store: &mut Store,
-    cfg: &ErgoConfig,
-    tier_dir: &Path,
-    ceiling_bytes: u64,
-) -> Result<TierManifest, String> {
-    let tdir = tier_dir.join("t");
-    let edir = tier_dir.join("e");
-    std::fs::create_dir_all(&tdir).map_err(|e| format!("mkdir tier: {e}"))?;
-    std::fs::create_dir_all(&edir).map_err(|e| format!("mkdir tier: {e}"))?;
+    layer: usize,
+    e: usize,
+    edir: &Path,
+) -> Result<TierExpert, String> {
+    let up = store.locate(&format!("layers.{layer}.feed_forward.up_proj"))?;
+    let ups = store.locate(&format!("layers.{layer}.feed_forward.up_proj_scale"))?;
+    let down = store.locate(&format!("layers.{layer}.feed_forward.down_proj"))?;
+    let downs = store.locate(&format!("layers.{layer}.feed_forward.down_proj_scale"))?;
+    let fname = format!("L{layer}E{e}.bin");
+    let out_path = edir.join(&fname);
+    let mut out = std::fs::File::create(&out_path).map_err(|er| format!("create: {er}"))?;
+    let mut hash = FNV_SEED;
+    for (loc, per_expert) in [
+        (&up, UP_BYTES),
+        (&ups, UP_SCALE_BYTES),
+        (&down, DOWN_BYTES),
+        (&downs, DOWN_SCALE_BYTES),
+    ] {
+        let h = copy_range(&loc.0, loc.1 + e as u64 * per_expert, per_expert, &mut out)
+            .map_err(|er| format!("copy L{layer}E{e}: {er}"))?;
+        hash = fnv1a64(&h.to_le_bytes(), hash);
+    }
+    drop(out);
+    // Verify: recompute the same rolling checksum from the file.
+    let mut f = std::fs::File::open(&out_path).map_err(|er| format!("open: {er}"))?;
+    let mut vhash = FNV_SEED;
+    for section_len in [UP_BYTES, UP_SCALE_BYTES, DOWN_BYTES, DOWN_SCALE_BYTES] {
+        let mut shash = FNV_SEED;
+        let mut buf = vec![0u8; 8 * 1024 * 1024];
+        let mut done = 0u64;
+        while done < section_len {
+            let n = ((section_len - done) as usize).min(buf.len());
+            f.read_exact(&mut buf[..n]).map_err(|er| format!("verify read: {er}"))?;
+            shash = fnv1a64(&buf[..n], shash);
+            done += n as u64;
+        }
+        vhash = fnv1a64(&shash.to_le_bytes(), vhash);
+    }
+    if vhash != hash {
+        return Err(format!("checksum mismatch staging L{layer}E{e}"));
+    }
+    Ok(TierExpert {
+        layer,
+        expert: e,
+        file: format!("e/{fname}"),
+        checksum: hash,
+    })
+}
 
-    // 1) Backbone: every tensor that is not routed-expert bulk.
+/// Stage the tier's backbone (every tensor that is not routed-
+/// expert bulk). Returns (manifest entries, total bytes).
+fn stage_backbone(
+    store: &mut Store,
+    tdir: &Path,
+    ceiling_bytes: u64,
+) -> Result<(Vec<TierTensor>, u64), String> {
     let mut names: Vec<String> = store
         .tensor_names()
         .into_iter()
@@ -154,6 +202,33 @@ pub fn stage(
             checksum: hash,
         });
     }
+    Ok((tensors, total))
+}
+
+fn write_manifest(tier_dir: &Path, manifest: &TierManifest) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(manifest).map_err(|e| format!("manifest: {e}"))?;
+    let mut mf = std::fs::File::create(tier_dir.join("manifest.json"))
+        .map_err(|e| format!("manifest write: {e}"))?;
+    mf.write_all(text.as_bytes())
+        .map_err(|e| format!("manifest write: {e}"))?;
+    Ok(())
+}
+
+/// Stage the tier. Returns the manifest (also written to
+/// `<tier_dir>/manifest.json` last, after every file verifies).
+pub fn stage(
+    store: &mut Store,
+    cfg: &ErgoConfig,
+    tier_dir: &Path,
+    ceiling_bytes: u64,
+) -> Result<TierManifest, String> {
+    let tdir = tier_dir.join("t");
+    let edir = tier_dir.join("e");
+    std::fs::create_dir_all(&tdir).map_err(|e| format!("mkdir tier: {e}"))?;
+    std::fs::create_dir_all(&edir).map_err(|e| format!("mkdir tier: {e}"))?;
+
+    // 1) Backbone: every tensor that is not routed-expert bulk.
+    let (tensors, mut total) = stage_backbone(store, &tdir, ceiling_bytes)?;
 
     // 2) Experts: strided tranche filling the remaining ceiling.
     let remaining = ceiling_bytes - total;
@@ -166,10 +241,6 @@ pub fn stage(
     };
     let mut experts = Vec::new();
     for layer in cfg.num_dense_blocks..cfg.num_hidden_layers {
-        let up = store.locate(&format!("layers.{layer}.feed_forward.up_proj"))?;
-        let ups = store.locate(&format!("layers.{layer}.feed_forward.up_proj_scale"))?;
-        let down = store.locate(&format!("layers.{layer}.feed_forward.down_proj"))?;
-        let downs = store.locate(&format!("layers.{layer}.feed_forward.down_proj_scale"))?;
         for i in 0..per_layer {
             let e = i * stride;
             if e >= cfg.num_experts {
@@ -178,54 +249,8 @@ pub fn stage(
             if total + EXPERT_BYTES > ceiling_bytes {
                 break;
             }
-            let fname = format!("L{layer}E{e}.bin");
-            let out_path = edir.join(&fname);
-            let mut out =
-                std::fs::File::create(&out_path).map_err(|e| format!("create: {e}"))?;
-            let mut hash = FNV_SEED;
-            for (loc, per_expert, section) in [
-                (&up, UP_BYTES, UP_BYTES),
-                (&ups, UP_SCALE_BYTES, UP_SCALE_BYTES),
-                (&down, DOWN_BYTES, DOWN_BYTES),
-                (&downs, DOWN_SCALE_BYTES, DOWN_SCALE_BYTES),
-            ] {
-                let _ = section;
-                let h = copy_range(
-                    &loc.0,
-                    loc.1 + e as u64 * per_expert,
-                    per_expert,
-                    &mut out,
-                )
-                .map_err(|er| format!("copy L{layer}E{e}: {er}"))?;
-                // Fold section checksums into one rolling checksum.
-                hash = fnv1a64(&h.to_le_bytes(), hash);
-            }
-            drop(out);
-            // Verify: recompute the same rolling checksum from the file.
-            let mut f = std::fs::File::open(&out_path).map_err(|e| format!("open: {e}"))?;
-            let mut vhash = FNV_SEED;
-            for section_len in [UP_BYTES, UP_SCALE_BYTES, DOWN_BYTES, DOWN_SCALE_BYTES] {
-                let mut shash = FNV_SEED;
-                let mut buf = vec![0u8; 8 * 1024 * 1024];
-                let mut done = 0u64;
-                while done < section_len {
-                    let n = ((section_len - done) as usize).min(buf.len());
-                    f.read_exact(&mut buf[..n]).map_err(|e| format!("verify read: {e}"))?;
-                    shash = fnv1a64(&buf[..n], shash);
-                    done += n as u64;
-                }
-                vhash = fnv1a64(&shash.to_le_bytes(), vhash);
-            }
-            if vhash != hash {
-                return Err(format!("checksum mismatch staging L{layer}E{e}"));
-            }
+            experts.push(stage_expert(store, layer, e, &edir)?);
             total += EXPERT_BYTES;
-            experts.push(TierExpert {
-                layer,
-                expert: e,
-                file: format!("e/{fname}"),
-                checksum: hash,
-            });
         }
     }
 
@@ -235,11 +260,85 @@ pub fn stage(
         tensors,
         experts,
     };
-    let text = serde_json::to_string_pretty(&manifest).map_err(|e| format!("manifest: {e}"))?;
-    let mut mf = std::fs::File::create(tier_dir.join("manifest.json"))
-        .map_err(|e| format!("manifest write: {e}"))?;
-    mf.write_all(text.as_bytes())
-        .map_err(|e| format!("manifest write: {e}"))?;
+    write_manifest(tier_dir, &manifest)?;
+    Ok(manifest)
+}
+
+/// Global heat order over (layer, expert, count) triples: count
+/// descending, ties by (layer, expert) ascending — the same order
+/// the GPU lane's residency chooser uses, so a heat file means the
+/// same thing to every consumer. Pure; unit-tested.
+pub fn heat_order(counts: &[(usize, usize, u64)]) -> Vec<(usize, usize)> {
+    let mut v: Vec<(usize, usize, u64)> = counts.to_vec();
+    v.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
+    v.into_iter().map(|(l, e, _)| (l, e)).collect()
+}
+
+/// Parse the route analyzer's heat file ("layer expert count"
+/// lines) into (layer, expert, count) triples.
+pub fn parse_heat(text: &str) -> Result<Vec<(usize, usize, u64)>, String> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut it = line.split_whitespace();
+        let (l, e, c) = (it.next(), it.next(), it.next());
+        match (l, e, c) {
+            (Some(l), Some(e), Some(c)) => out.push((
+                l.parse().map_err(|_| format!("heat line {}: bad layer", i + 1))?,
+                e.parse().map_err(|_| format!("heat line {}: bad expert", i + 1))?,
+                c.parse().map_err(|_| format!("heat line {}: bad count", i + 1))?,
+            )),
+            _ => return Err(format!("heat line {}: want 'layer expert count'", i + 1)),
+        }
+    }
+    Ok(out)
+}
+
+/// Heat-chosen staging (wave-2 step 3): like `stage`, but the
+/// expert tranche is chosen by MEASURED routing heat (global
+/// order) instead of stride, filling the same ceiling. With
+/// `backbone = false` no backbone is staged — an experts-only
+/// shelf (the Sabrent's shape: a third reader for hot experts,
+/// attached via the store's second tier slot).
+pub fn stage_heat(
+    store: &mut Store,
+    cfg: &ErgoConfig,
+    tier_dir: &Path,
+    ceiling_bytes: u64,
+    counts: &[(usize, usize, u64)],
+    backbone: bool,
+) -> Result<TierManifest, String> {
+    let tdir = tier_dir.join("t");
+    let edir = tier_dir.join("e");
+    std::fs::create_dir_all(&tdir).map_err(|e| format!("mkdir tier: {e}"))?;
+    std::fs::create_dir_all(&edir).map_err(|e| format!("mkdir tier: {e}"))?;
+
+    let (tensors, mut total) = if backbone {
+        stage_backbone(store, &tdir, ceiling_bytes)?
+    } else {
+        (Vec::new(), 0)
+    };
+    let mut experts = Vec::new();
+    for (layer, e) in heat_order(counts) {
+        if layer < cfg.num_dense_blocks || layer >= cfg.num_hidden_layers || e >= cfg.num_experts {
+            continue; // heat from another shape: not ours to stage
+        }
+        if total + EXPERT_BYTES > ceiling_bytes {
+            break;
+        }
+        experts.push(stage_expert(store, layer, e, &edir)?);
+        total += EXPERT_BYTES;
+    }
+    let manifest = TierManifest {
+        ceiling_bytes,
+        total_bytes: total,
+        tensors,
+        experts,
+    };
+    write_manifest(tier_dir, &manifest)?;
     Ok(manifest)
 }
 
@@ -284,6 +383,29 @@ mod tests {
         let a = fnv1a64(b"kingdom", FNV_SEED);
         assert_eq!(a, fnv1a64(b"kingdom", FNV_SEED));
         assert_ne!(a, fnv1a64(b"kingdon", FNV_SEED));
+    }
+
+    #[test]
+    fn heat_order_is_global_count_desc_ties_by_layer_expert() {
+        let counts = vec![
+            (3, 10, 50),
+            (1, 200, 90),
+            (3, 4, 50), // ties with (3,10): lower expert first
+            (1, 7, 90), // ties with (1,200): lower expert first
+            (2, 0, 5),
+        ];
+        assert_eq!(
+            heat_order(&counts),
+            vec![(1, 7), (1, 200), (3, 4), (3, 10), (2, 0)]
+        );
+    }
+
+    #[test]
+    fn parse_heat_reads_analyzer_lines() {
+        let got = parse_heat("1 7 90\n1 200 90\n\n63 255 3\n").unwrap();
+        assert_eq!(got, vec![(1, 7, 90), (1, 200, 90), (63, 255, 3)]);
+        assert!(parse_heat("1 7\n").is_err());
+        assert!(parse_heat("x y z\n").is_err());
     }
 
     #[test]
